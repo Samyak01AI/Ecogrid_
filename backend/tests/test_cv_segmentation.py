@@ -12,6 +12,22 @@ from app.cv.satellite_segmentation import (
 )
 
 
+def test_segmentation_infers_cell_or_study_coordinates(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app, DEFAULT_STUDY_ID, _get_or_generate_cells, _study_cache
+
+    async def capture(**kwargs):
+        return {"coordinates": [kwargs["lat"], kwargs["lng"]]}
+
+    monkeypatch.setattr("app.main.analyze_cell_satellite_cv", capture)
+    client = TestClient(app)
+    cell = _get_or_generate_cells(DEFAULT_STUDY_ID)[0]
+    result = client.post("/api/cv/segment-cell", json={"cellId": cell.cell_id})
+    assert result.json()["coordinates"] == cell.center
+    fallback = client.post("/api/cv/segment-cell", json={})
+    assert fallback.json()["coordinates"] == _study_cache[DEFAULT_STUDY_ID]["origin"]
+
+
 def test_tile_coordinates():
     # Bengaluru coordinates
     lat, lng = 12.9352, 77.6245

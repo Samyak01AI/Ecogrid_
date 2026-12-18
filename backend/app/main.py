@@ -2068,7 +2068,7 @@ async def cv_status():
 
 
 @app.post("/api/cv/segment-cell")
-async def cv_segment_cell(payload: dict):
+async def cv_segment_cell(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Perform pixel-level satellite surface segmentation on a specific grid cell.
     Returns class breakdown percentages, permeable ground area (m²),
@@ -2082,13 +2082,16 @@ async def cv_segment_cell(payload: dict):
 
     # Infer coordinates from cell if not provided
     if lat is None or lng is None:
-        cells = _get_or_create_cells(study_id)
+        _load_accessible_study(study_id, get_optional_user(request, db), db)
+        cells = _get_or_generate_cells(study_id)
         matched = next((c for c in cells if c.cell_id == cell_id), None)
         if matched and matched.center:
             lat, lng = matched.center[0], matched.center[1]
         else:
-            study = _get_or_create_study(study_id)
-            lat, lng = study["origin"][0], study["origin"][1]
+            study = _study_cache.get(study_id)
+            if not study:
+                raise HTTPException(status_code=404, detail="Study origin not found.")
+            lat, lng = study["origin"]
 
     result = await analyze_cell_satellite_cv(
         study_id=study_id,
