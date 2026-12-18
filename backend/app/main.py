@@ -206,6 +206,33 @@ for _reg in PRESEEDED_REGIONS:
 _study_cache["ecogrid-campus-demo"] = _study_cache[DEFAULT_STUDY_ID]
 
 
+def _load_accessible_study(study_id: str, user: Optional[User], db: Session) -> None:
+    """Resolve authorized metadata before generating or reusing a study grid."""
+    try:
+        study = verify_study_access(study_id, user, db)
+    except HTTPException as exc:
+        # Built-in regions are listed before their first optimization creates a row.
+        if exc.status_code == 404 and any(r["id"] == study_id for r in PRESEEDED_REGIONS):
+            return
+        raise
+    if study is not None and study_id not in _study_cache:
+        _study_cache[study_id] = {
+            "id": study.id,
+            "name": study.name,
+            "origin": [study.origin_lat, study.origin_lng],
+            "rows": study.rows,
+            "columns": study.columns,
+            "cellSizeLat": study.cell_size_lat,
+            "cellSizeLng": study.cell_size_lng,
+            "cell_count": study.rows * study.columns,
+            "data_label": study.data_label,
+            "owner_id": study.owner_id,
+            "is_public": study.is_public,
+        }
+        # An earlier lookup without metadata may have generated a default grid.
+        _cell_cache.pop(study_id, None)
+
+
 def _format_study(s: dict) -> dict:
     sid = s["id"]
     data_label = s.get("data_label", "SYNTHETIC / DEMO")
@@ -665,7 +692,7 @@ async def get_study_cells(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -686,7 +713,7 @@ async def get_study_details(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -716,7 +743,7 @@ async def get_study_report(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -799,7 +826,7 @@ async def export_study_data(
     from fastapi.responses import Response
 
     user = get_optional_user(request, db) if request else None
-    verify_study_access(studyId, user, db)
+    _load_accessible_study(studyId, user, db)
 
     cells = _get_or_generate_cells(studyId)
     study = _study_cache.get(studyId) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -1274,7 +1301,7 @@ async def run_optimization_unified(
         )
 
     study_id = payload.get("studyId") or payload.get("study_id") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     budget = float(payload.get("budget", 500000.0))
     raw_weights = payload.get("weights", {})
@@ -1417,7 +1444,7 @@ async def run_pareto_frontier(
         )
 
     study_id = payload.get("studyId") or payload.get("study_id") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     budget = float(payload.get("budget", 500000.0))
     raw_weights = payload.get("weights", {})
@@ -1630,7 +1657,7 @@ async def record_outcome_monitoring(
         )
 
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
 
     entry = {
         "id": f"obs-{uuid.uuid4().hex[:6]}",
@@ -1675,7 +1702,7 @@ async def run_gis_ingest(
         )
 
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
     cells = _get_or_generate_cells(study_id)
     report = fuse_public_datasets_into_grid(cells=cells, study_area=study_id)
     return report
@@ -1700,7 +1727,7 @@ async def simulate_whatif(
         )
 
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cell_id = payload.get("cellId")
     intervention_id = payload.get("interventionId")
@@ -1796,7 +1823,7 @@ async def get_scenarios(
 ):
     sid = studyId or DEFAULT_STUDY_ID
     user = get_optional_user(request, db) if request else None
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
     return {"scenarios": _scenarios.get(sid, [])}
 
 
@@ -1814,7 +1841,7 @@ async def create_scenario(
         )
 
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
 
     scenario_id = f"scenario-{uuid.uuid4().hex[:8]}"
     budget = float(payload.get("budget", 500000.0))
@@ -1947,7 +1974,7 @@ async def import_scores(
             detail="Forbidden: Viewer accounts cannot import score data. Planner or admin role required.",
         )
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     format_type = payload.get("format", "csv")
     content = payload.get("content", "")

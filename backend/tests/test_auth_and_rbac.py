@@ -380,6 +380,17 @@ def test_admin_role_can_manage_users_and_roles():
 # 5. IDOR & Resource Ownership Tests
 # ---------------------------------------------------------------------------
 
+def test_listed_demo_studies_can_be_opened():
+    client = TestClient(app)
+    studies = client.get("/api/studies").json()["studies"]
+    assert any(study["id"] == "study-delhi" for study in studies)
+    for study in studies:
+        response = client.get(f"/api/studies/{study['id']}/cells")
+        assert response.status_code == 200, study["id"]
+        assert response.json()["study"]["id"] == study["id"]
+    assert client.get("/api/studies/not-a-study/cells").status_code == 404
+
+
 def test_idor_protection_for_private_study_areas():
     """Planner A cannot access or optimize Planner B's private study area."""
     client_a = TestClient(app)
@@ -400,6 +411,16 @@ def test_idor_protection_for_private_study_areas():
     }, headers=headers_a)
     assert res_create.status_code == 200
     private_study_id = res_create.json()["study"]["id"]
+
+    # Simulate a process restart: only the persisted study metadata survives.
+    from app.main import _cell_cache, _study_cache
+    _cell_cache.pop(private_study_id)
+    _study_cache.pop(private_study_id)
+    reopened = client_a.get(f"/api/studies/{private_study_id}/cells").json()
+    assert reopened["study"]["id"] == private_study_id
+    assert reopened["study"]["origin"] == [12.95, 77.65]
+    assert reopened["count"] == 25
+    assert private_study_id not in {s["id"] for s in client_b.get("/api/studies").json()["studies"]}
 
     # Planner B logs in
     client_b.post("/api/auth/login", json={"email": planner_b.email, "password": password})
