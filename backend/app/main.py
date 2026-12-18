@@ -82,7 +82,7 @@ from app.models.database import (
 from app.optimization.optimizer import (
     _generate_candidates,
     compare_strategies,
-    get_audit_log,
+    get_visible_audit_log,
     optimize_greedy,
     optimize_pareto,
     optimize_plan,
@@ -231,6 +231,15 @@ def _load_accessible_study(study_id: str, user: Optional[User], db: Session) -> 
         }
         # An earlier lookup without metadata may have generated a default grid.
         _cell_cache.pop(study_id, None)
+
+
+def _visible_studies(db: Session, user: Optional[User]):
+    query = db.query(StudyArea)
+    if not user:
+        return query.filter(StudyArea.is_public.is_(True))
+    if user.role != "admin":
+        return query.filter(StudyArea.is_public.is_(True) | (StudyArea.owner_id == user.id))
+    return query
 
 
 def _format_study(s: dict) -> dict:
@@ -593,12 +602,7 @@ async def list_studies(
 
     # Also load user's private studies from database
     try:
-        db_query = db.query(StudyArea)
-        if not user or user.role != "admin":
-            db_query = db_query.filter(
-                (StudyArea.is_public.is_(True)) | (StudyArea.owner_id == (user.id if user else None))
-            )
-        for sa in db_query.all():
+        for sa in _visible_studies(db, user).all():
             if sa.id not in unique_studies:
                 unique_studies[sa.id] = {
                     "id": sa.id,
@@ -863,7 +867,8 @@ async def export_study_data(
 # ---------------------------------------------------------------------------
 
 @app.get("/api/studies/{study_id}/confidence")
-async def get_study_confidence(study_id: str):
+async def get_study_confidence(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     return {
         "mean": 0.88,
         "p10": 0.75,
@@ -873,7 +878,8 @@ async def get_study_confidence(study_id: str):
 
 
 @app.post("/api/studies/{study_id}/confidence/recompute")
-async def recompute_study_confidence(study_id: str):
+async def recompute_study_confidence(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     return {
         "recomputed": len(cells),
@@ -1024,16 +1030,18 @@ async def run_model_prediction(payload: dict):
 
 
 @app.get("/api/optimization-runs/{run_id}")
-async def get_optimization_run_by_id(run_id: str):
+async def get_optimization_run_by_id(run_id: str, request: Request, db: Session = Depends(get_db)):
     """Retrieve full audit record of an optimization run by run ID (Section 13)."""
     run = _optimization_runs.get(run_id)
     if not run:
         raise HTTPException(status_code=404, detail=f"Optimization run '{run_id}' not found.")
+    _load_accessible_study(run["studyId"], get_optional_user(request, db), db)
     return run
 
 
 @app.post("/api/studies/{study_id}/model/refresh")
-async def refresh_model_for_study(study_id: str):
+async def refresh_model_for_study(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     return {
         "source": "model",
@@ -1510,21 +1518,26 @@ async def predict_intervention_microclimate(payload: dict):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/runs")
-async def list_optimization_runs(study_id: Optional[str] = Query(None)):
+async def list_optimization_runs(request: Request, study_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
     """Fetch history of previous optimization runs with benchmarks."""
-    runs = list(_optimization_runs.values())
+    user = get_optional_user(request, db)
+    visible = {row.id for row in _visible_studies(db, user).with_entities(StudyArea.id)}
+    visible.update(region["id"] for region in PRESEEDED_REGIONS)
+    visible.add("kerala-kochi")
     if study_id:
-        runs = [r for r in runs if r.get("studyId") == study_id]
+        visible.intersection_update({study_id})
+    runs = [r for r in _optimization_runs.values() if r["studyId"] in visible]
     runs.reverse()
-    return {"runs": runs[:25], "audit_entries": get_audit_log()[-25:]}
+    return {"runs": runs[:25], "audit_entries": get_visible_audit_log(visible)[-25:]}
 
 
 @app.get("/api/approval/{run_id}")
-async def get_approval_status(run_id: str):
+async def get_approval_status(run_id: str, request: Request, db: Session = Depends(get_db)):
     """Fetch human approval state for an optimization plan."""
     run = _optimization_runs.get(run_id)
     if not run:
         return {"runId": run_id, "approvalStatus": "DRAFT", "approvedBy": "Municipal Planner", "notes": ""}
+    _load_accessible_study(run["studyId"], get_optional_user(request, db), db)
     return {
         "runId": run_id,
         "approvalStatus": run.get("approvalStatus", "DRAFT"),
@@ -1549,6 +1562,12 @@ async def update_approval_status(
         )
 
     run_id = payload.get("runId")
+    if run_id in _optimization_runs:
+        _load_accessible_study(_optimization_runs[run_id]["studyId"], user, db)
+    elif run_id:
+        saved_run = db.get(OptimizationRun, run_id)
+        if saved_run:
+            _load_accessible_study(saved_run.study_area_id, user, db)
     new_status = payload.get("status", payload.get("approvalStatus", "APPROVED")).upper()
     default_approver = user.full_name if user else "Chief Urban Planner"
     approved_by = payload.get("approvedBy", default_approver)
@@ -1591,8 +1610,9 @@ async def update_approval_status(
 _outcome_cache: dict[str, list[dict]] = {}
 
 @app.get("/api/monitoring/{study_id}")
-async def get_outcome_monitoring(study_id: str):
+async def get_outcome_monitoring(study_id: str, request: Request, db: Session = Depends(get_db)):
     """Fetch post-intervention satellite observation ground truth."""
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     records = _outcome_cache.get(study_id, [])
     if not records:
         # Prepopulate demo monitoring observations for benchmark verification
@@ -1922,8 +1942,9 @@ async def create_scenario(
 
 
 @app.post("/api/scenarios/compare")
-async def compare_scenarios_unified(payload: dict):
+async def compare_scenarios_unified(payload: dict, request: Request, db: Session = Depends(get_db)):
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(sid, get_optional_user(request, db), db)
     existing = _scenarios.get(sid, [])
     requested_ids = payload.get("scenarioIds") or []
 
@@ -2114,12 +2135,13 @@ async def get_ai_pool_status():
 
 
 @app.post("/api/ai/assistant")
-async def ai_assistant_endpoint(payload: dict):
+async def ai_assistant_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     AI Planning Assistant:
     Answers questions like 'Why was this location prioritized?' using the site's actual data.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cell_id = payload.get("cellId")
     question = payload.get("question")
     plan_id = payload.get("planId")
@@ -2136,11 +2158,11 @@ async def ai_assistant_endpoint(payload: dict):
 
     # Pull active plan if available
     plan_data = payload.get("plan")
-    if not plan_data and plan_id and plan_id in _optimization_runs:
-        plan_data = _optimization_runs[plan_id]
-    elif not plan_data and _optimization_runs:
-        matching_runs = [r for r in _optimization_runs.values() if r.get("studyId") == study_id]
-        plan_data = matching_runs[-1] if matching_runs else list(_optimization_runs.values())[-1]
+    if not plan_data:
+        plan_data = next((
+            run for run in reversed(_optimization_runs.values())
+            if run["studyId"] == study_id and (not plan_id or run["runId"] == plan_id)
+        ), None)
 
     study = _study_cache.get(study_id, {})
     study_name = study.get("name", "Study Area")
@@ -2155,12 +2177,13 @@ async def ai_assistant_endpoint(payload: dict):
 
 
 @app.post("/api/ai/scenario-explain")
-async def ai_scenario_explain_endpoint(payload: dict):
+async def ai_scenario_explain_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Scenario Explanation:
     Explains why a plan changed after budget or environmental priorities were adjusted.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     baseline = payload.get("baseline", {})
     proposal = payload.get("proposal", {})
     delta = payload.get("delta")
@@ -2178,12 +2201,13 @@ async def ai_scenario_explain_endpoint(payload: dict):
 
 
 @app.post("/api/ai/impact-summary")
-async def ai_impact_summary_endpoint(payload: dict):
+async def ai_impact_summary_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Impact Report Summary:
     Turns calculated results into concise executive summary, key trade-offs, and suggested next steps.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 500000.0))
     plan_data = payload.get("plan") or {}
 
@@ -2206,12 +2230,13 @@ async def ai_impact_summary_endpoint(payload: dict):
 
 
 @app.post("/api/ai/validate-plan")
-async def ai_validate_plan_endpoint(payload: dict):
+async def ai_validate_plan_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Recommendation Validation Assistance:
     Flags missing assumptions and explains constraint violations while backend strictly enforces constraints.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 500000.0))
     plan_data = payload.get("plan") or {}
 
@@ -2274,12 +2299,13 @@ async def get_adaptive_profiles():
 
 
 @app.post("/api/adaptive/characterize")
-async def characterize_study_area_terrain(payload: dict):
+async def characterize_study_area_terrain(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Extracts geographic, natural, and land-use characteristics from the 100
     grid cells of a study area and returns its verified TerrainProfile.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id, {})
     study_name = study.get("name", "Study Area")
@@ -2289,12 +2315,13 @@ async def characterize_study_area_terrain(payload: dict):
 
 
 @app.post("/api/adaptive/strategy")
-async def recommend_adaptive_strategy(payload: dict):
+async def recommend_adaptive_strategy(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Recommends a terrain-aware planning strategy via Grok and verifies it
     through the strict Mathematical Validation Gateway.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     user_priorities = payload.get("user_priorities")
     focus_objective = payload.get("focus_objective")
@@ -2317,12 +2344,13 @@ async def recommend_adaptive_strategy(payload: dict):
 
 
 @app.post("/api/adaptive/validate")
-async def validate_user_strategy(payload: dict):
+async def validate_user_strategy(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Validates a user-modified or custom strategy proposal through the
     Mathematical Validation Gateway before calculation.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     proposal_data = payload.get("strategy") or payload
 
@@ -2343,12 +2371,13 @@ async def validate_user_strategy(payload: dict):
 
 
 @app.post("/api/adaptive/optimize")
-async def run_adaptive_optimization_endpoint(payload: dict):
+async def run_adaptive_optimization_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Executes OR-Tools CP-SAT optimization in either 'standard' or 'adaptive' mode.
     Enforces all statutory, physical, and budget constraints.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     mode = payload.get("mode", "adaptive").lower()
     enabled_raw = payload.get("enabled_interventions") or payload.get("enabledInterventions")
@@ -2471,12 +2500,13 @@ async def run_adaptive_optimization_endpoint(payload: dict):
 
 
 @app.post("/api/adaptive/compare")
-async def compare_standard_vs_adaptive_endpoint(payload: dict):
+async def compare_standard_vs_adaptive_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Phase 11: Side-by-side comparison between Standard Baseline and AI-Adaptive Mode.
     Evaluates both on shared independent evaluation metrics.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     enabled_raw = payload.get("enabled_interventions") or payload.get("enabledInterventions")
 

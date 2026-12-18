@@ -434,6 +434,23 @@ def test_idor_protection_for_private_study_areas():
     res_idor_opt = client_b.post("/api/optimize", json={"studyId": private_study_id, "budget": 100000.0}, headers=headers_b)
     assert res_idor_opt.status_code == 403
 
+    run = client_a.post("/api/optimize", json={"studyId": private_study_id, "budget": 123456}, headers=headers_a).json()
+    run_id = run["runId"]
+    assert any(e.get("budget") == 123456 for e in client_a.get("/api/runs").json()["audit_entries"])
+    assert run_id in {r["runId"] for r in client_a.get("/api/runs").json()["runs"]}
+    for client, denied, headers in [(TestClient(app), 401, {}), (client_b, 403, headers_b)]:
+        assert run_id not in {r["runId"] for r in client.get("/api/runs").json()["runs"]}
+        assert all(e.get("budget") != 123456 for e in client.get("/api/runs").json()["audit_entries"])
+        for path in (
+            f"optimization-runs/{run_id}", f"approval/{run_id}", f"monitoring/{private_study_id}",
+            f"studies/{private_study_id}/confidence",
+        ):
+            assert client.get(f"/api/{path}").status_code == denied, path
+        assert client.post("/api/approval", json={"runId": run_id}, headers=headers).status_code == denied
+        for path in ("scenarios/compare", "ai/assistant", "adaptive/characterize"):
+            assert client.post(f"/api/{path}", json={"studyId": private_study_id}, headers=headers).status_code == denied
+    assert client_a.get(f"/api/approval/{run_id}").json()["approvalStatus"] == "DRAFT"
+
 
 # ---------------------------------------------------------------------------
 # 6. Password Reset Flow Tests
