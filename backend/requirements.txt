@@ -8,6 +8,7 @@ pydantic-settings==2.7.1
 geopandas>=1.0.0
 shapely>=2.0.0
 pyproj>=3.6.0
+tifffile
 # rasterio is optional / omitted on Windows due to GDAL C-library requirement
 
 # ML
