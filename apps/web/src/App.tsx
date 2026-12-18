@@ -103,18 +103,19 @@ function AppFrame() {
     void api.currentUser().then((found) => { if (active) setUser(found); }).catch(() => { if (active) setUser(null); });
     return () => { active = false; clearInterval(interval); };
   }, [setUser]);
+  const studyRequestIdRef = useRef(0);
   useEffect(() => {
-    let active = true;
+    const reqId = ++studyRequestIdRef.current;
     const load = async () => {
       try {
         const response = await api.studies();
-        if (!active || response.studies.length === 0) return;
+        if (studyRequestIdRef.current !== reqId || response.studies.length === 0) return;
         setStudies(response.studies);
         const requestedId = new URLSearchParams(window.location.search).get('study') ?? 'study-delhi';
         const study = response.studies.find((item) => item.id === requestedId) ?? response.studies[0];
         if (!study) return;
         const data = await api.cells(study.id);
-        if (active) {
+        if (studyRequestIdRef.current === reqId) {
           setActiveStudyId(study.id);
           setCells(data.cells);
           try {
@@ -124,7 +125,7 @@ function AppFrame() {
               weights: { heat: 30, vegetation: 25, pedestrian: 25, connectivity: 20 },
               enabledInterventions: initialInterventions,
             });
-            if (active) setPlan(optResult);
+            if (studyRequestIdRef.current === reqId) setPlan(optResult);
           } catch {
             /* Handled by activePlan fallback */
           }
@@ -132,7 +133,7 @@ function AppFrame() {
       } catch { /* The deterministic local grid stays available when the API is offline. */ }
     };
     void load();
-    return () => { active = false; };
+    return () => { studyRequestIdRef.current += 1; };
   }, [setActiveStudyId, setCells, setPlan, setStudies]);
   useEffect(() => {
     const path = location.pathname;
@@ -177,8 +178,6 @@ function AppFrame() {
   const activeMap = MAP_ROUTES.has(location.pathname);
   const avgPriority = useMemo(() => cells.reduce((sum, cell) => sum + combinedPriority(cell.scores), 0) / Math.max(1, cells.length), [cells]);
   const hotspots = useMemo(() => [...cells].sort((left, right) => combinedPriority(right.scores) - combinedPriority(left.scores)).slice(0, 5), [cells]);
-  const studyRequestIdRef = useRef(0);
-
   const activePlan = useMemo(() => {
     // If a plan is loaded for a different study area, invalidate and use active cells fallback
     if (plan && plan.studyAreaId && plan.studyAreaId !== activeStudyId) {
@@ -217,14 +216,13 @@ function AppFrame() {
   const openStudy = async (studyId: string) => {
     const reqId = ++studyRequestIdRef.current;
     setStudyLoading(true);
-    // Invalidate stale plan and clear incompatible selection immediately
-    setPlan(null);
-    selectCell('', false);
-    setActiveStudyId(studyId);
-
     try {
       const response = await api.cells(studyId);
       if (studyRequestIdRef.current !== reqId) return;
+      // Commit the new study and its cells together only after a successful load.
+      setPlan(null);
+      selectCell('', false);
+      setActiveStudyId(studyId);
       setCells(response.cells);
 
       // Trigger location-specific backend optimization
@@ -242,6 +240,7 @@ function AppFrame() {
         // activePlan useMemo will compute local fallback with response.cells
       }
 
+      if (studyRequestIdRef.current !== reqId) return;
       pushToast(`Loaded ${response.study.name} · ${response.cells.length} cells.`, 'success');
 
       // Center map on new study area

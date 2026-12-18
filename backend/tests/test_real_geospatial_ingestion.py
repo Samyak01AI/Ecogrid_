@@ -38,6 +38,25 @@ def test_geotiff_raster_georeferencing(tmp_path):
     assert stats["max"] == 40.0
 
 
+def test_raster_excludes_pixels_outside_bounds(tmp_path):
+    import numpy as np
+    from shapely.geometry import box
+    from app.gis.seed_real_datasets import create_geotiff
+
+    path = tmp_path / "bounds.tif"
+    create_geotiff(path, np.array([[10, 20], [30, 40]]), 76.2, 10.0, 0.01)
+    raster = GeoTIFFRaster(path)
+    assert raster.sample_point(10.005, 76.205) is None
+    assert raster.sample_point(9.995, 76.195) is None
+    assert raster.sample_point(9.995, 76.22) is None
+    assert raster.sample_point(9.98, 76.205) is None
+    assert raster.sample_point(10.0, 76.2) == 10
+    assert raster.sample_point(9.99, 76.21) == 40
+    assert raster.zonal_stats(box(76.19, 9.99, 76.2, 10.0))["count"] == 0
+    assert raster.zonal_stats(box(76.2, 9.99, 76.21, 10.0))["mean"] == 10
+    assert raster.zonal_stats(box(76.21, 9.98, 76.22, 9.99))["mean"] == 40
+
+
 def test_vector_layer_intersection(tmp_path):
     """Test GeoJSON vector loading and polygon intersection."""
     import json

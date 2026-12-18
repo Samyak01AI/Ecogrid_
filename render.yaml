@@ -9,11 +9,13 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
-        value: postgresql://ecogrid_db_81qb_user:Je87mvwShQS9Q7v5jiu0fFMxL5MOSqeu@dpg-dbcfrj6i0phs73a8pst0-a/ecogrid_db_81qb
+        sync: false
       - key: SECRET_KEY
         generateValue: true
       - key: PUBLIC_HTTPS
         value: "true"
+      - key: ENVIRONMENT
+        value: production
       - key: WEB_ORIGIN
         value: "*"
       - key: PYTHON_VERSION

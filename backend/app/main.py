@@ -82,7 +82,7 @@ from app.models.database import (
 from app.optimization.optimizer import (
     _generate_candidates,
     compare_strategies,
-    get_audit_log,
+    get_visible_audit_log,
     optimize_greedy,
     optimize_pareto,
     optimize_plan,
@@ -204,6 +204,42 @@ for _reg in PRESEEDED_REGIONS:
         "data_label": "CALIBRATED_PUBLIC_DATA",
     }
 _study_cache["ecogrid-campus-demo"] = _study_cache[DEFAULT_STUDY_ID]
+
+
+def _load_accessible_study(study_id: str, user: Optional[User], db: Session) -> None:
+    """Resolve authorized metadata before generating or reusing a study grid."""
+    try:
+        study = verify_study_access(study_id, user, db)
+    except HTTPException as exc:
+        # Built-in regions are listed before their first optimization creates a row.
+        if exc.status_code == 404 and any(r["id"] == study_id for r in PRESEEDED_REGIONS):
+            return
+        raise
+    if study is not None and study_id not in _study_cache:
+        _study_cache[study_id] = {
+            "id": study.id,
+            "name": study.name,
+            "origin": [study.origin_lat, study.origin_lng],
+            "rows": study.rows,
+            "columns": study.columns,
+            "cellSizeLat": study.cell_size_lat,
+            "cellSizeLng": study.cell_size_lng,
+            "cell_count": study.rows * study.columns,
+            "data_label": study.data_label,
+            "owner_id": study.owner_id,
+            "is_public": study.is_public,
+        }
+        # An earlier lookup without metadata may have generated a default grid.
+        _cell_cache.pop(study_id, None)
+
+
+def _visible_studies(db: Session, user: Optional[User]):
+    query = db.query(StudyArea)
+    if not user:
+        return query.filter(StudyArea.is_public.is_(True))
+    if user.role != "admin":
+        return query.filter(StudyArea.is_public.is_(True) | (StudyArea.owner_id == user.id))
+    return query
 
 
 def _format_study(s: dict) -> dict:
@@ -566,12 +602,7 @@ async def list_studies(
 
     # Also load user's private studies from database
     try:
-        db_query = db.query(StudyArea)
-        if not user or user.role != "admin":
-            db_query = db_query.filter(
-                (StudyArea.is_public.is_(True)) | (StudyArea.owner_id == (user.id if user else None))
-            )
-        for sa in db_query.all():
+        for sa in _visible_studies(db, user).all():
             if sa.id not in unique_studies:
                 unique_studies[sa.id] = {
                     "id": sa.id,
@@ -665,7 +696,7 @@ async def get_study_cells(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -686,7 +717,7 @@ async def get_study_details(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -716,7 +747,7 @@ async def get_study_report(
     db: Session = Depends(get_db),
 ):
     user = get_optional_user(request, db) if request else None
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -799,7 +830,7 @@ async def export_study_data(
     from fastapi.responses import Response
 
     user = get_optional_user(request, db) if request else None
-    verify_study_access(studyId, user, db)
+    _load_accessible_study(studyId, user, db)
 
     cells = _get_or_generate_cells(studyId)
     study = _study_cache.get(studyId) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -836,7 +867,8 @@ async def export_study_data(
 # ---------------------------------------------------------------------------
 
 @app.get("/api/studies/{study_id}/confidence")
-async def get_study_confidence(study_id: str):
+async def get_study_confidence(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     return {
         "mean": 0.88,
         "p10": 0.75,
@@ -846,7 +878,8 @@ async def get_study_confidence(study_id: str):
 
 
 @app.post("/api/studies/{study_id}/confidence/recompute")
-async def recompute_study_confidence(study_id: str):
+async def recompute_study_confidence(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     return {
         "recomputed": len(cells),
@@ -997,16 +1030,18 @@ async def run_model_prediction(payload: dict):
 
 
 @app.get("/api/optimization-runs/{run_id}")
-async def get_optimization_run_by_id(run_id: str):
+async def get_optimization_run_by_id(run_id: str, request: Request, db: Session = Depends(get_db)):
     """Retrieve full audit record of an optimization run by run ID (Section 13)."""
     run = _optimization_runs.get(run_id)
     if not run:
         raise HTTPException(status_code=404, detail=f"Optimization run '{run_id}' not found.")
+    _load_accessible_study(run["studyId"], get_optional_user(request, db), db)
     return run
 
 
 @app.post("/api/studies/{study_id}/model/refresh")
-async def refresh_model_for_study(study_id: str):
+async def refresh_model_for_study(study_id: str, request: Request, db: Session = Depends(get_db)):
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     return {
         "source": "model",
@@ -1274,7 +1309,7 @@ async def run_optimization_unified(
         )
 
     study_id = payload.get("studyId") or payload.get("study_id") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     budget = float(payload.get("budget", 500000.0))
     raw_weights = payload.get("weights", {})
@@ -1376,9 +1411,9 @@ async def run_optimization_unified(
                 greedy_benefit=greedy_res.combined_benefit,
                 efficiency_gain_pct=benchmark["efficiency_gain_pct"],
                 category_benefits_json=json.dumps(result.category_benefits),
-                selected_json=json.dumps(formatted_selected),
+                selected_json=json.dumps(plan_record["selected"]),
                 cells_improved=result.cells_improved,
-                confidence_p50_temp_drop=uncertainty["temperature_reduction_bounds_celsius"]["p50"],
+                confidence_p50_temp_drop=plan_record["uncertainty"]["temperature_reduction_bounds_celsius"]["p50"],
             )
             session.add(db_run)
             
@@ -1417,7 +1452,7 @@ async def run_pareto_frontier(
         )
 
     study_id = payload.get("studyId") or payload.get("study_id") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     budget = float(payload.get("budget", 500000.0))
     raw_weights = payload.get("weights", {})
@@ -1483,21 +1518,26 @@ async def predict_intervention_microclimate(payload: dict):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/runs")
-async def list_optimization_runs(study_id: Optional[str] = Query(None)):
+async def list_optimization_runs(request: Request, study_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
     """Fetch history of previous optimization runs with benchmarks."""
-    runs = list(_optimization_runs.values())
+    user = get_optional_user(request, db)
+    visible = {row.id for row in _visible_studies(db, user).with_entities(StudyArea.id)}
+    visible.update(region["id"] for region in PRESEEDED_REGIONS)
+    visible.add("kerala-kochi")
     if study_id:
-        runs = [r for r in runs if r.get("studyId") == study_id]
+        visible.intersection_update({study_id})
+    runs = [r for r in _optimization_runs.values() if r["studyId"] in visible]
     runs.reverse()
-    return {"runs": runs[:25], "audit_entries": get_audit_log()[-25:]}
+    return {"runs": runs[:25], "audit_entries": get_visible_audit_log(visible)[-25:]}
 
 
 @app.get("/api/approval/{run_id}")
-async def get_approval_status(run_id: str):
+async def get_approval_status(run_id: str, request: Request, db: Session = Depends(get_db)):
     """Fetch human approval state for an optimization plan."""
     run = _optimization_runs.get(run_id)
     if not run:
         return {"runId": run_id, "approvalStatus": "DRAFT", "approvedBy": "Municipal Planner", "notes": ""}
+    _load_accessible_study(run["studyId"], get_optional_user(request, db), db)
     return {
         "runId": run_id,
         "approvalStatus": run.get("approvalStatus", "DRAFT"),
@@ -1522,6 +1562,12 @@ async def update_approval_status(
         )
 
     run_id = payload.get("runId")
+    if run_id in _optimization_runs:
+        _load_accessible_study(_optimization_runs[run_id]["studyId"], user, db)
+    elif run_id:
+        saved_run = db.get(OptimizationRun, run_id)
+        if saved_run:
+            _load_accessible_study(saved_run.study_area_id, user, db)
     new_status = payload.get("status", payload.get("approvalStatus", "APPROVED")).upper()
     default_approver = user.full_name if user else "Chief Urban Planner"
     approved_by = payload.get("approvedBy", default_approver)
@@ -1564,8 +1610,9 @@ async def update_approval_status(
 _outcome_cache: dict[str, list[dict]] = {}
 
 @app.get("/api/monitoring/{study_id}")
-async def get_outcome_monitoring(study_id: str):
+async def get_outcome_monitoring(study_id: str, request: Request, db: Session = Depends(get_db)):
     """Fetch post-intervention satellite observation ground truth."""
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     records = _outcome_cache.get(study_id, [])
     if not records:
         # Prepopulate demo monitoring observations for benchmark verification
@@ -1630,7 +1677,7 @@ async def record_outcome_monitoring(
         )
 
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
 
     entry = {
         "id": f"obs-{uuid.uuid4().hex[:6]}",
@@ -1675,7 +1722,7 @@ async def run_gis_ingest(
         )
 
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
     cells = _get_or_generate_cells(study_id)
     report = fuse_public_datasets_into_grid(cells=cells, study_area=study_id)
     return report
@@ -1700,7 +1747,7 @@ async def simulate_whatif(
         )
 
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     cell_id = payload.get("cellId")
     intervention_id = payload.get("interventionId")
@@ -1747,40 +1794,42 @@ async def simulate_whatif(
 async def get_connectivity_unified(
     studyId: Optional[str] = Query(None),
     planId: Optional[str] = Query(None),
+    request: Request = None,
+    db: Session = Depends(get_db),
 ):
     sid = studyId or DEFAULT_STUDY_ID
+    _load_accessible_study(sid, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(sid)
     planned_ids = []
-    if planId and planId in _optimization_runs:
-        run = _optimization_runs[planId]
-        selected = run.get("result", {}).get("selected", [])
-        planned_ids = list(set(s.get("cell_id", "") for s in selected))
+    run = _optimization_runs.get(planId) if planId else None
+    if run and run.get("studyId") == sid:
+        planned_ids = [item["cellId"] for item in run["selected"]]
 
     res = analyze_connectivity(cells, planned_ids)
     return {
         "components": [
             {
-                "id": c.component_id,
-                "color": "#4CC38A" if not c.is_isolated else "#F3B44E",
-                "cellIds": c.cells,
-                "isolated": c.is_isolated,
+                "id": c.id,
+                "color": c.color,
+                "cellIds": c.cell_ids,
+                "isolated": c.isolated,
             }
             for c in res.components
         ],
-        "isolatedPatches": [c.component_id for c in res.components if c.is_isolated],
+        "isolatedPatches": res.isolated_patches,
         "links": [
             {
-                "from": opp.source_patch,
-                "to": opp.target_patch,
-                "kind": "new",
+                "from": link.from_cell,
+                "to": link.to_cell,
+                "kind": "new" if link.kind == "potential" else link.kind,
             }
-            for opp in res.corridor_opportunities
+            for link in res.links
         ],
-        "beforeComponents": res.network_metrics.connected_components,
-        "afterComponents": max(1, res.network_metrics.connected_components - len(res.corridor_opportunities)),
-        "beforeScore": round(res.network_metrics.overall_connectivity, 2),
-        "afterScore": round(min(100.0, res.network_metrics.overall_connectivity + 15.0), 2),
-        "newConnections": len(res.corridor_opportunities),
+        "beforeComponents": res.before_components,
+        "afterComponents": res.after_components,
+        "beforeScore": res.before_score,
+        "afterScore": res.after_score,
+        "newConnections": res.new_connections,
     }
 
 
@@ -1796,7 +1845,7 @@ async def get_scenarios(
 ):
     sid = studyId or DEFAULT_STUDY_ID
     user = get_optional_user(request, db) if request else None
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
     return {"scenarios": _scenarios.get(sid, [])}
 
 
@@ -1814,7 +1863,7 @@ async def create_scenario(
         )
 
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(sid, user, db)
+    _load_accessible_study(sid, user, db)
 
     scenario_id = f"scenario-{uuid.uuid4().hex[:8]}"
     budget = float(payload.get("budget", 500000.0))
@@ -1893,8 +1942,9 @@ async def create_scenario(
 
 
 @app.post("/api/scenarios/compare")
-async def compare_scenarios_unified(payload: dict):
+async def compare_scenarios_unified(payload: dict, request: Request, db: Session = Depends(get_db)):
     sid = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(sid, get_optional_user(request, db), db)
     existing = _scenarios.get(sid, [])
     requested_ids = payload.get("scenarioIds") or []
 
@@ -1947,7 +1997,7 @@ async def import_scores(
             detail="Forbidden: Viewer accounts cannot import score data. Planner or admin role required.",
         )
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
-    verify_study_access(study_id, user, db)
+    _load_accessible_study(study_id, user, db)
 
     format_type = payload.get("format", "csv")
     content = payload.get("content", "")
@@ -2039,7 +2089,7 @@ async def cv_status():
 
 
 @app.post("/api/cv/segment-cell")
-async def cv_segment_cell(payload: dict):
+async def cv_segment_cell(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Perform pixel-level satellite surface segmentation on a specific grid cell.
     Returns class breakdown percentages, permeable ground area (m²),
@@ -2053,13 +2103,16 @@ async def cv_segment_cell(payload: dict):
 
     # Infer coordinates from cell if not provided
     if lat is None or lng is None:
-        cells = _get_or_create_cells(study_id)
+        _load_accessible_study(study_id, get_optional_user(request, db), db)
+        cells = _get_or_generate_cells(study_id)
         matched = next((c for c in cells if c.cell_id == cell_id), None)
         if matched and matched.center:
             lat, lng = matched.center[0], matched.center[1]
         else:
-            study = _get_or_create_study(study_id)
-            lat, lng = study["origin"][0], study["origin"][1]
+            study = _study_cache.get(study_id)
+            if not study:
+                raise HTTPException(status_code=404, detail="Study origin not found.")
+            lat, lng = study["origin"]
 
     result = await analyze_cell_satellite_cv(
         study_id=study_id,
@@ -2082,12 +2135,13 @@ async def get_ai_pool_status():
 
 
 @app.post("/api/ai/assistant")
-async def ai_assistant_endpoint(payload: dict):
+async def ai_assistant_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     AI Planning Assistant:
     Answers questions like 'Why was this location prioritized?' using the site's actual data.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cell_id = payload.get("cellId")
     question = payload.get("question")
     plan_id = payload.get("planId")
@@ -2104,11 +2158,11 @@ async def ai_assistant_endpoint(payload: dict):
 
     # Pull active plan if available
     plan_data = payload.get("plan")
-    if not plan_data and plan_id and plan_id in _optimization_runs:
-        plan_data = _optimization_runs[plan_id]
-    elif not plan_data and _optimization_runs:
-        matching_runs = [r for r in _optimization_runs.values() if r.get("studyId") == study_id]
-        plan_data = matching_runs[-1] if matching_runs else list(_optimization_runs.values())[-1]
+    if not plan_data:
+        plan_data = next((
+            run for run in reversed(_optimization_runs.values())
+            if run["studyId"] == study_id and (not plan_id or run["runId"] == plan_id)
+        ), None)
 
     study = _study_cache.get(study_id, {})
     study_name = study.get("name", "Study Area")
@@ -2123,12 +2177,13 @@ async def ai_assistant_endpoint(payload: dict):
 
 
 @app.post("/api/ai/scenario-explain")
-async def ai_scenario_explain_endpoint(payload: dict):
+async def ai_scenario_explain_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Scenario Explanation:
     Explains why a plan changed after budget or environmental priorities were adjusted.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     baseline = payload.get("baseline", {})
     proposal = payload.get("proposal", {})
     delta = payload.get("delta")
@@ -2146,12 +2201,13 @@ async def ai_scenario_explain_endpoint(payload: dict):
 
 
 @app.post("/api/ai/impact-summary")
-async def ai_impact_summary_endpoint(payload: dict):
+async def ai_impact_summary_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Impact Report Summary:
     Turns calculated results into concise executive summary, key trade-offs, and suggested next steps.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 500000.0))
     plan_data = payload.get("plan") or {}
 
@@ -2174,12 +2230,13 @@ async def ai_impact_summary_endpoint(payload: dict):
 
 
 @app.post("/api/ai/validate-plan")
-async def ai_validate_plan_endpoint(payload: dict):
+async def ai_validate_plan_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Recommendation Validation Assistance:
     Flags missing assumptions and explains constraint violations while backend strictly enforces constraints.
     """
     study_id = payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 500000.0))
     plan_data = payload.get("plan") or {}
 
@@ -2242,12 +2299,13 @@ async def get_adaptive_profiles():
 
 
 @app.post("/api/adaptive/characterize")
-async def characterize_study_area_terrain(payload: dict):
+async def characterize_study_area_terrain(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Extracts geographic, natural, and land-use characteristics from the 100
     grid cells of a study area and returns its verified TerrainProfile.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id, {})
     study_name = study.get("name", "Study Area")
@@ -2257,12 +2315,13 @@ async def characterize_study_area_terrain(payload: dict):
 
 
 @app.post("/api/adaptive/strategy")
-async def recommend_adaptive_strategy(payload: dict):
+async def recommend_adaptive_strategy(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Recommends a terrain-aware planning strategy via Grok and verifies it
     through the strict Mathematical Validation Gateway.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     user_priorities = payload.get("user_priorities")
     focus_objective = payload.get("focus_objective")
@@ -2285,12 +2344,13 @@ async def recommend_adaptive_strategy(payload: dict):
 
 
 @app.post("/api/adaptive/validate")
-async def validate_user_strategy(payload: dict):
+async def validate_user_strategy(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Validates a user-modified or custom strategy proposal through the
     Mathematical Validation Gateway before calculation.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     proposal_data = payload.get("strategy") or payload
 
@@ -2311,12 +2371,13 @@ async def validate_user_strategy(payload: dict):
 
 
 @app.post("/api/adaptive/optimize")
-async def run_adaptive_optimization_endpoint(payload: dict):
+async def run_adaptive_optimization_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Executes OR-Tools CP-SAT optimization in either 'standard' or 'adaptive' mode.
     Enforces all statutory, physical, and budget constraints.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     mode = payload.get("mode", "adaptive").lower()
     enabled_raw = payload.get("enabled_interventions") or payload.get("enabledInterventions")
@@ -2439,12 +2500,13 @@ async def run_adaptive_optimization_endpoint(payload: dict):
 
 
 @app.post("/api/adaptive/compare")
-async def compare_standard_vs_adaptive_endpoint(payload: dict):
+async def compare_standard_vs_adaptive_endpoint(payload: dict, request: Request, db: Session = Depends(get_db)):
     """
     Phase 11: Side-by-side comparison between Standard Baseline and AI-Adaptive Mode.
     Evaluates both on shared independent evaluation metrics.
     """
     study_id = payload.get("study_id") or payload.get("studyId") or DEFAULT_STUDY_ID
+    _load_accessible_study(study_id, get_optional_user(request, db), db)
     budget = float(payload.get("budget", 1000000.0))
     enabled_raw = payload.get("enabled_interventions") or payload.get("enabledInterventions")
 

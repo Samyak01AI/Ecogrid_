@@ -541,7 +541,10 @@ app.post('/api/scenarios/compare', async (request) => {
   const compared = ids.map((id) => current.find((scenario) => scenario.id === id)).filter((scenario): scenario is NonNullable<typeof scenario> => scenario !== undefined);
   if (compared.length >= 2) return { scenarios: compared, delta: { cost: compared[1]!.plan.totalCost - compared[0]!.plan.totalCost, benefit: compared[1]!.plan.combinedBenefit - compared[0]!.plan.combinedBenefit, cells: compared[1]!.plan.cellsImproved - compared[0]!.plan.cellsImproved } };
   const weights = input.weights ?? { heat: 30, vegetation: 25, pedestrian: 25, connectivity: 20 };
-  const plans = [0, 1].map((index) => ({ index, budget: input.budget ?? 10000 * (index + 1), plan: computePlan(input.studyId, (input.budget ?? 10000) * (index + 1), weights, INTERVENTIONS.map((item) => item.id)) }));
+  const plans = [0, 1].map((index) => {
+    const budget = (input.budget ?? 10000) * (index + 1);
+    return { index, budget, plan: computePlan(input.studyId, budget, weights, INTERVENTIONS.map((item) => item.id)) };
+  });
   return { scenarios: plans, delta: { cost: plans[1]!.plan.totalCost - plans[0]!.plan.totalCost, benefit: plans[1]!.plan.combinedBenefit - plans[0]!.plan.combinedBenefit, cells: plans[1]!.plan.cellsImproved - plans[0]!.plan.cellsImproved } };
 });
 
@@ -643,10 +646,12 @@ app.post('/api/import', async (request, reply) => {
   const scoreById = new Map(parsedGeojson.data.features.map((feature) => [feature.properties.id, feature.properties.scores]));
   const confidenceById = new Map(parsedGeojson.data.features.flatMap((feature) => feature.properties.dataConfidence === undefined ? [] : [[feature.properties.id, feature.properties.dataConfidence] as const]));
   const originals = getCells(input.studyId);
+  let imported = 0;
   const updated = originals.map((cell) => {
     const scores = scoreById.get(cell.id);
     const dataConfidence = confidenceById.get(cell.id) ?? cell.dataConfidence;
     if (!scores) return dataConfidence === cell.dataConfidence ? cell : { ...cell, dataConfidence };
+    if (Object.keys(scores).length || confidenceById.has(cell.id)) imported += 1;
     return { ...cell, dataConfidence, scores: {
       heat: scores.heat ?? cell.scores.heat,
       vegetation: scores.vegetation ?? cell.scores.vegetation,
@@ -657,7 +662,7 @@ app.post('/api/import', async (request, reply) => {
   });
   await persistCellScores(input.studyId, updated);
   cellCache.set(input.studyId, updated);
-  return reply.send({ imported: scoreById.size, format: 'geojson', cells: updated.length, persistence: process.env.DATABASE_URL ? 'database' : 'process-memory' });
+  return reply.send({ imported, format: 'geojson', cells: updated.length, persistence: process.env.DATABASE_URL ? 'database' : 'process-memory' });
 });
 
 app.get('/api/export', async (request, reply) => {

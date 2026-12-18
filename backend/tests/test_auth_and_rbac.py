@@ -380,6 +380,17 @@ def test_admin_role_can_manage_users_and_roles():
 # 5. IDOR & Resource Ownership Tests
 # ---------------------------------------------------------------------------
 
+def test_listed_demo_studies_can_be_opened():
+    client = TestClient(app)
+    studies = client.get("/api/studies").json()["studies"]
+    assert any(study["id"] == "study-delhi" for study in studies)
+    for study in studies:
+        response = client.get(f"/api/studies/{study['id']}/cells")
+        assert response.status_code == 200, study["id"]
+        assert response.json()["study"]["id"] == study["id"]
+    assert client.get("/api/studies/not-a-study/cells").status_code == 404
+
+
 def test_idor_protection_for_private_study_areas():
     """Planner A cannot access or optimize Planner B's private study area."""
     client_a = TestClient(app)
@@ -401,6 +412,16 @@ def test_idor_protection_for_private_study_areas():
     assert res_create.status_code == 200
     private_study_id = res_create.json()["study"]["id"]
 
+    # Simulate a process restart: only the persisted study metadata survives.
+    from app.main import _cell_cache, _study_cache
+    _cell_cache.pop(private_study_id)
+    _study_cache.pop(private_study_id)
+    reopened = client_a.get(f"/api/studies/{private_study_id}/cells").json()
+    assert reopened["study"]["id"] == private_study_id
+    assert reopened["study"]["origin"] == [12.95, 77.65]
+    assert reopened["count"] == 25
+    assert private_study_id not in {s["id"] for s in client_b.get("/api/studies").json()["studies"]}
+
     # Planner B logs in
     client_b.post("/api/auth/login", json={"email": planner_b.email, "password": password})
     headers_b = csrf_headers(client_b)
@@ -413,10 +434,40 @@ def test_idor_protection_for_private_study_areas():
     res_idor_opt = client_b.post("/api/optimize", json={"studyId": private_study_id, "budget": 100000.0}, headers=headers_b)
     assert res_idor_opt.status_code == 403
 
+    run = client_a.post("/api/optimize", json={"studyId": private_study_id, "budget": 123456}, headers=headers_a).json()
+    run_id = run["runId"]
+    assert any(e.get("budget") == 123456 for e in client_a.get("/api/runs").json()["audit_entries"])
+    assert run_id in {r["runId"] for r in client_a.get("/api/runs").json()["runs"]}
+    for client, denied, headers in [(TestClient(app), 401, {}), (client_b, 403, headers_b)]:
+        assert run_id not in {r["runId"] for r in client.get("/api/runs").json()["runs"]}
+        assert all(e.get("budget") != 123456 for e in client.get("/api/runs").json()["audit_entries"])
+        for path in (
+            f"optimization-runs/{run_id}", f"approval/{run_id}", f"monitoring/{private_study_id}",
+            f"studies/{private_study_id}/confidence",
+        ):
+            assert client.get(f"/api/{path}").status_code == denied, path
+        assert client.post("/api/approval", json={"runId": run_id}, headers=headers).status_code == denied
+        for path in ("scenarios/compare", "ai/assistant", "adaptive/characterize"):
+            assert client.post(f"/api/{path}", json={"studyId": private_study_id}, headers=headers).status_code == denied
+    assert client_a.get(f"/api/approval/{run_id}").json()["approvalStatus"] == "DRAFT"
+
 
 # ---------------------------------------------------------------------------
 # 6. Password Reset Flow Tests
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("environment, public_https", [("production", False), ("development", True)])
+def test_deployed_reset_keeps_token_private(monkeypatch, caplog, environment, public_https):
+    email = f"private_reset_{uuid.uuid4().hex[:6]}@example.test"
+    create_test_user(email=email)
+    monkeypatch.setattr(settings, "environment", environment)
+    monkeypatch.setattr(settings, "public_https", public_https)
+    monkeypatch.setattr("app.auth.router.generate_secure_token", lambda _: f"test-only-reset-token-{environment}")
+    response = TestClient(app).post("/api/auth/forgot-password", json={"email": email})
+    assert response.status_code == 200
+    assert "dev_reset_token" not in response.json()
+    assert "test-only-reset-token" not in caplog.text
+
 
 def test_password_reset_flow():
     """Full password reset lifecycle: request token, reset password, verify session revocation."""
@@ -503,6 +554,24 @@ def test_authenticated_password_change():
 # ---------------------------------------------------------------------------
 # 8. CSRF Protection Enforcement Tests
 # ---------------------------------------------------------------------------
+
+def test_csrf_follows_session_cookie_precedence():
+    from fastapi import HTTPException, Request
+    from app.auth.csrf import validate_csrf
+    from app.auth.dependencies import extract_session_token
+
+    scope = {"type": "http", "path": "/test", "method": "POST"}
+    headers = [(b"authorization", b"Bearer test-header")]
+    bearer = Request({**scope, "headers": headers})
+    assert extract_session_token(bearer) == "test-header"
+    validate_csrf(bearer)
+    cookie = f"{settings.session_cookie_name}=test-cookie".encode()
+    mixed = Request({**scope, "headers": [*headers, (b"cookie", cookie)]})
+    assert extract_session_token(mixed) == "test-cookie"
+    with pytest.raises(HTTPException) as exc:
+        validate_csrf(mixed)
+    assert exc.value.status_code == 403
+
 
 def test_csrf_protection_enforces_tokens_and_blocks_forgeries():
     """State-changing requests using cookie session without X-CSRF-Token are rejected with 403."""

@@ -65,18 +65,22 @@ BENEFIT_SCALE = 10000
 # ---------------------------------------------------------------------------
 # Audit log (Step 6: Deploy & Monitor — audit trail)
 # ---------------------------------------------------------------------------
-_audit_log: list[dict] = []
+_audit_log: list[tuple[str | None, dict]] = []
 
 
 def get_audit_log() -> list[dict]:
     """Return the in-memory optimization audit log."""
-    return list(_audit_log)
+    return [entry for _, entry in _audit_log]
 
 
-def _log_audit(entry: dict):
+def get_visible_audit_log(study_ids: set[str]) -> list[dict]:
+    return [entry for sid, entry in _audit_log if sid in study_ids]
+
+
+def _log_audit(cells: list[CellResponse], entry: dict):
     """Append an optimization run entry to the audit trail."""
     entry["timestamp"] = datetime.now(timezone.utc).isoformat()
-    _audit_log.append(entry)
+    _audit_log.append((cells[0].study_area_id if cells else None, entry))
     if len(_audit_log) > 200:
         _audit_log.pop(0)
 
@@ -434,7 +438,7 @@ def optimize_plan(
     )
 
     # Audit
-    _log_audit({
+    _log_audit(cells, {
         "strategy": "CP-SAT",
         "solver_status": solver_status,
         "budget": budget,
@@ -507,7 +511,7 @@ def optimize_greedy(
         f"cost=₹{result.total_cost:,.0f}, elapsed={elapsed}s"
     )
 
-    _log_audit({
+    _log_audit(cells, {
         "strategy": "GREEDY",
         "solver_status": "GREEDY_HEURISTIC",
         "budget": budget,
@@ -689,7 +693,7 @@ def optimize_pareto(
     elapsed = round(time.perf_counter() - t0, 3)
     logger.info(f"Pareto frontier computed: {len(final_frontier)} non-dominated portfolios in {elapsed}s")
 
-    _log_audit({
+    _log_audit(cells, {
         "strategy": "PARETO_FRONTIER",
         "budget": budget,
         "solutions_count": len(final_frontier),
@@ -774,7 +778,7 @@ def compare_strategies(
         },
     }
 
-    _log_audit({
+    _log_audit(cells, {
         "strategy": "COMPARISON",
         "cpsat_benefit": cpsat_benefit,
         "greedy_benefit": greedy_benefit,

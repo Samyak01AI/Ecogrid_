@@ -58,6 +58,19 @@ test('study setup only geocodes on submit and derives a 100-cell preview from Ge
   await expect(page.getByRole('button', { name: /Create study/ })).toBeDisabled();
 });
 
+test('a failed study switch preserves the previous grid and study URL', async ({ page }) => {
+  await page.route('**/api/studies/study-nashik/cells', route =>
+    route.fulfill({ status: 503, json: { detail: 'Study unavailable' } }));
+  await page.goto('/overview?study=study-bengaluru-east');
+  const current = page.getByRole('button', { name: /Current study area: Bengaluru East Campus/ });
+  await current.click();
+  await page.getByRole('option', { name: /Nashik City Core/ }).click();
+  await expect(page.getByText('Study unavailable')).toBeVisible();
+  await expect(current).toBeEnabled();
+  await expect(page).toHaveURL(/study=study-bengaluru-east/);
+  await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
+});
+
 test('PNG export downloads the current map as a PNG and retains its map notes', async ({ page }) => {
   await page.goto('/overview');
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
@@ -71,6 +84,7 @@ test('PNG export downloads the current map as a PNG and retains its map notes', 
 test('intervention markers filter by type and maps expose a live scale and geographic overview', async ({ page }) => {
   await page.goto('/planner');
   await page.getByRole('button', { name: 'Run budget optimizer' }).click();
+  await expect(page.getByText('REV 01', { exact: true })).toBeVisible();
   await expect(page.getByText('VALIDATED PLAN')).toBeVisible();
   const markers = page.locator('.intervention-marker-glyph[data-intervention-id]');
   await expect(markers).not.toHaveCount(0);
@@ -103,14 +117,17 @@ test('cell click opens inspector, layer changes update polygons without replacin
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
   await first.click({ force: true });
   await expect(page.getByLabel(/cell .* inspector/i)).toBeVisible();
-  const before = await page.locator('.ecogrid-cell').first().getAttribute('fill');
+  // Different layers can put the first cell in the same risk band.
+  const before = await page.evaluateHandle(() =>
+    Array.from(document.querySelectorAll('.ecogrid-cell'), node => ({ node, fill: node.getAttribute('fill') })));
   await page.getByRole('button', { name: 'Choose map layer' }).click();
   await page.getByRole('menuitemradio', { name: 'Heat risk' }).click();
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
   await page.getByRole('button', { name: 'Reset map view' }).click();
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
-  const after = await page.locator('.ecogrid-cell').first().getAttribute('fill');
-  expect(before).not.toBe(after);
+  expect(await before.evaluate(cells => cells.every(({ node }) => node.isConnected))).toBe(true);
+  expect(await before.evaluate(cells => cells.some(({ node, fill }) => node.getAttribute('fill') !== fill))).toBe(true);
+  await before.dispose();
 });
 
 test('zoom, pan, basemap switches, and optimizer keep polygons aligned and present', async ({ page }) => {
@@ -123,6 +140,7 @@ test('zoom, pan, basemap switches, and optimizer keep polygons aligned and prese
   await page.getByRole('button', { name: /Basemap:/ }).click();
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
   await page.getByRole('button', { name: 'Run budget optimizer' }).click();
+  await expect(page.getByText('REV 01', { exact: true })).toBeVisible();
   await expect(page.getByText('VALIDATED PLAN')).toBeVisible();
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
 });

@@ -139,16 +139,7 @@ class GrokMultiKeyPool:
                 self.current_index = idx
                 return key_obj
 
-        # If all keys are in cooldown, pick the one with earliest cooldown expiry
-        oldest_cooldown_key = min(self.keys, key=lambda k: k.cooldown_until)
-        logger.warning(
-            "[GrokPool] All keys in cooldown. Forcing reset on Key #%d.",
-            oldest_cooldown_key.index,
-        )
-        oldest_cooldown_key.status = "HEALTHY"
-        oldest_cooldown_key.cooldown_until = 0.0
-        self.current_index = oldest_cooldown_key.index - 1
-        return oldest_cooldown_key
+        return None
 
     def mark_key_cooldown(self, key_obj: GrokKeyStatus, error_msg: str, cooldown_seconds: int = 60):
         """Marks key as cooling down due to rate limit or API failure."""
@@ -158,7 +149,7 @@ class GrokMultiKeyPool:
         key_obj.last_error = error_msg
         self.total_failovers += 1
         # Advance current index to hot standby key
-        self.current_index = (self.current_index + 1) % len(self.keys)
+        self.current_index = key_obj.index % len(self.keys)
         logger.warning(
             "[GrokPool] Key #%d put in cooldown (%ds) due to: %s. Switched active key to #%d.",
             key_obj.index,
@@ -217,7 +208,8 @@ class GrokMultiKeyPool:
                     if alt_m not in candidate_models:
                         candidate_models.append(alt_m)
 
-            model_succeeded = False
+            reason = "Rate limit or models exhausted"
+            cooldown_seconds = 45
             for try_model in candidate_models:
                 payload: dict[str, Any] = {
                     "model": try_model,
@@ -233,8 +225,13 @@ class GrokMultiKeyPool:
                         resp = await client.post(endpoint, json=payload, headers=headers)
 
                         if resp.status_code == 200:
-                            data = resp.json()
-                            content = data["choices"][0]["message"]["content"]
+                            try:
+                                content = resp.json()["choices"][0]["message"]["content"]
+                                if not isinstance(content, str) or not content.strip():
+                                    raise ValueError("Empty completion")
+                            except (ValueError, KeyError, IndexError, TypeError):
+                                reason = "Invalid completion response"
+                                continue
                             key_obj.request_count += 1
                             key_obj.last_used_at = time.time()
                             return {
@@ -260,13 +257,8 @@ class GrokMultiKeyPool:
                             continue
 
                         elif resp.status_code in [401, 403]:
-                            err_text = resp.text[:120]
-                            self.mark_key_cooldown(
-                                key_obj,
-                                f"Auth Failed ({resp.status_code}): {err_text}",
-                                cooldown_seconds=300,
-                            )
-                            failover_switches += 1
+                            reason = f"Auth Failed ({resp.status_code})"
+                            cooldown_seconds = 300
                             break
 
                         else:
@@ -286,11 +278,7 @@ class GrokMultiKeyPool:
                     break
 
             # If all models on this key returned 429 or error, cool down this key and rotate
-            self.mark_key_cooldown(
-                key_obj,
-                "Rate limit or models exhausted",
-                cooldown_seconds=45,
-            )
+            self.mark_key_cooldown(key_obj, reason, cooldown_seconds=cooldown_seconds)
             failover_switches += 1
             attempts += 1
 
