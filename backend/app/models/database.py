@@ -13,7 +13,7 @@ Schema covers:
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
@@ -33,6 +33,11 @@ from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 from app.config import settings
 
 
+def _utcnow() -> datetime:
+    # Existing DateTime columns and session comparisons use naive UTC.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -47,8 +52,8 @@ class User(Base):
     role = Column(String(32), default="viewer", nullable=False)  # 'admin', 'planner', 'viewer'
     is_active = Column(Boolean, default=True, nullable=False)
     email_verified = Column(Boolean, default=False, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
 
     sessions = relationship("SessionRecord", back_populates="user", cascade="all, delete-orphan")
     reset_tokens = relationship("PasswordResetToken", back_populates="user", cascade="all, delete-orphan")
@@ -64,7 +69,7 @@ class SessionRecord(Base):
     user_agent = Column(String(512), nullable=True)
     expires_at = Column(DateTime, nullable=False, index=True)
     revoked_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
 
     user = relationship("User", back_populates="sessions")
 
@@ -77,7 +82,7 @@ class PasswordResetToken(Base):
     token_hash = Column(String(128), unique=True, index=True, nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     used_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
 
     user = relationship("User", back_populates="reset_tokens")
 
@@ -96,7 +101,7 @@ class StudyArea(Base):
     data_label = Column(String(128), default="SYNTHETIC / DEMO")
     owner_id = Column(String(128), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     is_public = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
     cells = relationship("GridCell", back_populates="study_area", cascade="all, delete-orphan")
     optimization_runs = relationship("OptimizationRun", back_populates="study_area", cascade="all, delete-orphan")
@@ -161,7 +166,7 @@ class OptimizationRun(Base):
     intervention_summary_json = Column(Text)
     cells_improved = Column(Integer, default=0)
     confidence_p50_temp_drop = Column(Float, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
     study_area = relationship("StudyArea", back_populates="optimization_runs")
     approvals = relationship("HumanApproval", back_populates="run", cascade="all, delete-orphan")
@@ -177,7 +182,7 @@ class HumanApproval(Base):
     approved_by = Column(String(128), default="Chief Urban Planner")
     reviewer_notes = Column(Text, default="")
     approved_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
     run = relationship("OptimizationRun", back_populates="approvals")
 
@@ -194,9 +199,9 @@ class OutcomeMonitoring(Base):
     observed_temp_c = Column(Float, nullable=False)
     actual_temp_drop_c = Column(Float, nullable=False)
     satellite_source = Column(String(64), default="Landsat 8/9 Band 10")
-    observation_date = Column(DateTime, default=datetime.utcnow)
+    observation_date = Column(DateTime, default=_utcnow)
     validation_verdict = Column(String(32), default="WITHIN_ERROR_BOUNDS")
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
 
 class InterventionRecord(Base):
