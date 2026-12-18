@@ -34,6 +34,16 @@ describe('optimizer domain service', () => {
 });
 
 describe('registered Fastify routes', () => {
+  it('reports the actual budget used for each generated scenario', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/scenarios/compare', payload: { budget: 6000 } });
+    expect(response.statusCode).toBe(200);
+    const { scenarios } = response.json();
+    expect(scenarios).toHaveLength(2);
+    for (const scenario of scenarios) {
+      expect(scenario.budget).toBe(scenario.plan.totalCost + scenario.plan.remainingBudget);
+    }
+  });
+
   it('serves an unauthenticated health check', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/health' });
     expect(response.statusCode).toBe(200);

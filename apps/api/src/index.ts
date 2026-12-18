@@ -541,7 +541,10 @@ app.post('/api/scenarios/compare', async (request) => {
   const compared = ids.map((id) => current.find((scenario) => scenario.id === id)).filter((scenario): scenario is NonNullable<typeof scenario> => scenario !== undefined);
   if (compared.length >= 2) return { scenarios: compared, delta: { cost: compared[1]!.plan.totalCost - compared[0]!.plan.totalCost, benefit: compared[1]!.plan.combinedBenefit - compared[0]!.plan.combinedBenefit, cells: compared[1]!.plan.cellsImproved - compared[0]!.plan.cellsImproved } };
   const weights = input.weights ?? { heat: 30, vegetation: 25, pedestrian: 25, connectivity: 20 };
-  const plans = [0, 1].map((index) => ({ index, budget: input.budget ?? 10000 * (index + 1), plan: computePlan(input.studyId, (input.budget ?? 10000) * (index + 1), weights, INTERVENTIONS.map((item) => item.id)) }));
+  const plans = [0, 1].map((index) => {
+    const budget = (input.budget ?? 10000) * (index + 1);
+    return { index, budget, plan: computePlan(input.studyId, budget, weights, INTERVENTIONS.map((item) => item.id)) };
+  });
   return { scenarios: plans, delta: { cost: plans[1]!.plan.totalCost - plans[0]!.plan.totalCost, benefit: plans[1]!.plan.combinedBenefit - plans[0]!.plan.combinedBenefit, cells: plans[1]!.plan.cellsImproved - plans[0]!.plan.cellsImproved } };
 });
 
