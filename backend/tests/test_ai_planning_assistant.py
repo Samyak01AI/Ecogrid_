@@ -11,6 +11,7 @@ Validates:
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.config import settings
 from app.services.grok_pool import grok_pool
 
 
@@ -19,7 +20,16 @@ def client():
     return TestClient(app)
 
 
-def test_ai_status_multi_key_pool(client):
+@pytest.fixture
+def configured_pool(monkeypatch):
+    monkeypatch.setattr(settings, "grok_api_keys", "one,two,three,four,five")
+    monkeypatch.setattr(grok_pool, "keys", [])
+    monkeypatch.setattr(grok_pool, "current_index", 0)
+    monkeypatch.setattr(grok_pool, "total_failovers", 0)
+    grok_pool._init_pool()
+
+
+def test_ai_status_multi_key_pool(client, configured_pool):
     """Verifies that the multi-key pool is active with at least 5 keys."""
     resp = client.get("/api/ai/status")
     assert resp.status_code == 200
@@ -120,7 +130,7 @@ def test_recommendation_validation_assistance(client):
     assert any(term in text for term in ["enforce", "constraint", "assumption", "clearance", "setback", "utility"])
 
 
-def test_key_failover_mechanism():
+def test_key_failover_mechanism(configured_pool):
     """Verifies that an error on an active key triggers automatic switching to the next healthy key."""
     initial_switches = grok_pool.total_failovers
     active_idx = grok_pool.current_index
