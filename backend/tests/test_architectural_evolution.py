@@ -9,6 +9,7 @@ Tests:
 5. Stage 5: Database Persistence, Human Approval Workflow & Outcome Monitoring
 6. Stage 6: FastAPI Endpoints Integration
 """
+import json
 import sys
 from pathlib import Path
 
@@ -173,6 +174,12 @@ def test_stage6_api_endpoints():
     assert data["validation"]["valid"] is True
 
     run_id = data["runId"]
+    with get_session_factory()() as session:
+        run = session.get(OptimizationRun, run_id)
+        assert run is not None
+        assert json.loads(run.selected_json) == data["selected"]
+        assert run.confidence_p50_temp_drop == data["uncertainty"]["temperature_reduction_bounds_celsius"]["p50"]
+        assert [approval.approval_status for approval in run.approvals] == ["DRAFT"]
 
     # 3. Multi-objective Pareto endpoint
     par_res = client.post("/api/pareto", json={"budget": 400000.0})

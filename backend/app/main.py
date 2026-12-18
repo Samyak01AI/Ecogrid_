@@ -1376,9 +1376,9 @@ async def run_optimization_unified(
                 greedy_benefit=greedy_res.combined_benefit,
                 efficiency_gain_pct=benchmark["efficiency_gain_pct"],
                 category_benefits_json=json.dumps(result.category_benefits),
-                selected_json=json.dumps(formatted_selected),
+                selected_json=json.dumps(plan_record["selected"]),
                 cells_improved=result.cells_improved,
-                confidence_p50_temp_drop=uncertainty["temperature_reduction_bounds_celsius"]["p50"],
+                confidence_p50_temp_drop=plan_record["uncertainty"]["temperature_reduction_bounds_celsius"]["p50"],
             )
             session.add(db_run)
             
