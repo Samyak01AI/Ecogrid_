@@ -27,6 +27,7 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -204,6 +205,7 @@ for _reg in PRESEEDED_REGIONS:
         "data_label": "CALIBRATED_PUBLIC_DATA",
     }
 _study_cache["ecogrid-campus-demo"] = _study_cache[DEFAULT_STUDY_ID]
+_BUILTIN_STUDY_IDS = frozenset(region["id"] for region in PRESEEDED_REGIONS)
 
 
 def _load_accessible_study(study_id: str, user: Optional[User], db: Session) -> None:
@@ -212,7 +214,7 @@ def _load_accessible_study(study_id: str, user: Optional[User], db: Session) -> 
         study = verify_study_access(study_id, user, db)
     except HTTPException as exc:
         # Built-in regions are listed before their first optimization creates a row.
-        if exc.status_code == 404 and any(r["id"] == study_id for r in PRESEEDED_REGIONS):
+        if exc.status_code == 404 and study_id in _BUILTIN_STUDY_IDS:
             return
         raise
     if study is not None and study_id not in _study_cache:
@@ -537,6 +539,12 @@ app.include_router(admin_router)
 # Health & Meta endpoints
 # ---------------------------------------------------------------------------
 
+@app.exception_handler(OperationalError)
+async def database_unavailable(request: Request, exc: OperationalError):
+    logger.warning("Database operation failed for %s (%s)", request.url.path, type(exc.orig).__name__)
+    return JSONResponse(status_code=503, content={"detail": "Database temporarily unavailable."})
+
+
 @app.get("/")
 @app.get("/health")
 @app.get("/api/health")
@@ -575,7 +583,11 @@ async def list_studies(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    user = get_optional_user(request, db)
+    try:
+        user = get_optional_user(request, db)
+    except OperationalError:
+        db.rollback()
+        return {"studies": [_format_study(_study_cache[r["id"]]) for r in PRESEEDED_REGIONS]}
     studies = list(_study_cache.values())
     if not studies:
         cells = _get_or_generate_cells(DEFAULT_STUDY_ID)
@@ -688,6 +700,17 @@ async def create_study(
     }
 
 
+def _load_study_for_map(study_id: str, request: Optional[Request], db: Session) -> None:
+    """Only built-in public maps can be served without database access."""
+    try:
+        user = get_optional_user(request, db) if request else None
+        _load_accessible_study(study_id, user, db)
+    except OperationalError:
+        db.rollback()
+        if study_id not in _BUILTIN_STUDY_IDS:
+            raise
+
+
 @app.get("/api/studies/{study_id}/cells")
 async def get_study_cells(
     study_id: str,
@@ -695,8 +718,7 @@ async def get_study_cells(
     request: Request = None,
     db: Session = Depends(get_db),
 ):
-    user = get_optional_user(request, db) if request else None
-    _load_accessible_study(study_id, user, db)
+    _load_study_for_map(study_id, request, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
@@ -716,8 +738,7 @@ async def get_study_details(
     request: Request = None,
     db: Session = Depends(get_db),
 ):
-    user = get_optional_user(request, db) if request else None
-    _load_accessible_study(study_id, user, db)
+    _load_study_for_map(study_id, request, db)
 
     cells = _get_or_generate_cells(study_id)
     study = _study_cache.get(study_id) or _study_cache.get(DEFAULT_STUDY_ID, {})
