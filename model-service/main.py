@@ -56,8 +56,6 @@ def clamp(value: float) -> float:
 
 # --- Trained Model Loading & Calibrated Inference Pipeline ----------------
 from pathlib import Path
-import pandas as pd
-import joblib
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "backend" / "app" / "ml" / "saved_models" / "tree_suitability_champion.joblib"
 
@@ -66,6 +64,8 @@ def load_model():
     """Load weights once at startup from backend champion model artifact."""
     if MODEL_PATH.exists():
         try:
+            import joblib
+
             m = joblib.load(MODEL_PATH)
             return m
         except Exception:
@@ -92,6 +92,8 @@ def predict_cell(cell: CellIn) -> Prediction:
 
     if MODEL is not None:
         try:
+            import pandas as pd
+
             # Prepare feature frame matching training schema
             avail_area = max(5.0, 50.0 * (1.0 - built_ratio) * max(1, cell.capacity))
             features = pd.DataFrame([{
