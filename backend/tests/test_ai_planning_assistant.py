@@ -8,6 +8,7 @@ Validates:
 5. Recommendation Validation Assistance (flags missing assumptions, backend constraint verification)
 6. Automatic Key Switching & Failover mechanism on rate limits / errors
 """
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
@@ -144,6 +145,31 @@ def test_key_failover_mechanism(configured_pool):
     # Next key should now be active
     next_key = grok_pool.get_next_available_key()
     assert next_key.index != key_obj.index
+
+
+@pytest.mark.asyncio
+async def test_pool_rotates_once_and_honors_cooldowns(configured_pool, monkeypatch):
+    calls = []
+
+    async def respond(self, url, **kwargs):
+        calls.append(kwargs["headers"]["Authorization"])
+        if len(calls) == 1:
+            return httpx.Response(401, text="private provider detail")
+        if len(calls) == 2:
+            return httpx.Response(200, json={"choices": []})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", respond)
+    result = await grok_pool.generate_completion([])
+    assert calls == ["Bearer one", "Bearer two", "Bearer three"]
+    assert result["success"] and result["failover_count"] == grok_pool.total_failovers == 2
+    assert grok_pool.keys[0].failover_count == 1
+    assert grok_pool.keys[0].cooldown_until > grok_pool.keys[1].cooldown_until
+    assert "private provider detail" not in str(grok_pool.get_pool_status())
+    for key in grok_pool.keys[2:]:
+        grok_pool.mark_key_cooldown(key, "test")
+    assert not (await grok_pool.generate_completion([]))["success"]
+    assert len(calls) == 3
 
 
 def test_impact_report_structured_briefing_schema(client):
