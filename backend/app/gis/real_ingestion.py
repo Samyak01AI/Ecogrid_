@@ -74,12 +74,19 @@ class GeoTIFFRaster:
         except Exception as e:
             logger.error("Failed to load GeoTIFF %s: %s", self.filepath.name, e)
 
+    def _pixel_coordinates(self, lat: float, lng: float) -> tuple[float, float]:
+        # Remove sub-billionth pixel roundoff at decimal georeferencing boundaries.
+        return (
+            round((lng - self.origin_lng) / self.scale_x, 9),
+            round((self.origin_lat - lat) / self.scale_y, 9),
+        )
+
     def sample_point(self, lat: float, lng: float) -> Optional[float]:
         """Samples pixel value at the given lat/lng."""
         if not self.is_valid or self.data is None:
             return None
-        col = int((lng - self.origin_lng) / self.scale_x)
-        row = int((self.origin_lat - lat) / self.scale_y)
+        x, y = self._pixel_coordinates(lat, lng)
+        col, row = math.floor(x), math.floor(y)
         if 0 <= col < self.width and 0 <= row < self.height:
             val = float(self.data[row, col])
             return val if not np.isnan(val) else None
@@ -91,10 +98,10 @@ class GeoTIFFRaster:
             return {"mean": 0.0, "min": 0.0, "max": 0.0, "count": 0.0}
 
         min_lng, min_lat, max_lng, max_lat = poly.bounds
-        c0 = max(0, int((min_lng - self.origin_lng) / self.scale_x))
-        c1 = min(self.width, int((max_lng - self.origin_lng) / self.scale_x) + 1)
-        r0 = max(0, int((self.origin_lat - max_lat) / self.scale_y))
-        r1 = min(self.height, int((self.origin_lat - min_lat) / self.scale_y) + 1)
+        left, top = self._pixel_coordinates(max_lat, min_lng)
+        right, bottom = self._pixel_coordinates(min_lat, max_lng)
+        c0, c1 = max(0, math.floor(left)), min(self.width, math.ceil(right))
+        r0, r1 = max(0, math.floor(top)), min(self.height, math.ceil(bottom))
 
         if c0 >= c1 or r0 >= r1:
             return {"mean": 0.0, "min": 0.0, "max": 0.0, "count": 0.0}
