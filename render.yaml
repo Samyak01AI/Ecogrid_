@@ -14,6 +14,8 @@ services:
         generateValue: true
       - key: PUBLIC_HTTPS
         value: "true"
+      - key: ENVIRONMENT
+        value: production
       - key: WEB_ORIGIN
         value: "*"
       - key: PYTHON_VERSION

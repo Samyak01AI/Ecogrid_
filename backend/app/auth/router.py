@@ -260,7 +260,7 @@ async def forgot_password(
     """
     Request single-use password reset token.
     Generic response prevents user enumeration.
-    In local development, logs and returns dev token when email delivery is not configured.
+    In local development, returns a dev token when email delivery is not configured.
     """
     client_ip = get_client_ip(request) or "unknown"
     rate_limit_key = f"forgot:{client_ip}"
@@ -310,13 +310,14 @@ async def forgot_password(
         if settings.smtp_host:
             logger.info("Password reset email sent to %s via configured SMTP", email)
             # In a production deployment with SMTP configured, send the email here
+        elif (
+            settings.environment.lower() in {"development", "test"}
+            and not settings.public_https
+            and request.url.scheme == "http"
+        ):
+            dev_token = raw_reset_token
         else:
-            logger.warning(
-                "SMTP is not configured. For development/testing, reset token is: %s",
-                raw_reset_token,
-            )
-            if settings.environment != "production":
-                dev_token = raw_reset_token
+            logger.warning("SMTP is not configured. Password reset email could not be sent.")
 
     response_payload = {
         "message": "If that email address is registered, instructions to reset your password have been generated."

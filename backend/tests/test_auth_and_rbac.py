@@ -439,6 +439,19 @@ def test_idor_protection_for_private_study_areas():
 # 6. Password Reset Flow Tests
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("environment, public_https", [("production", False), ("development", True)])
+def test_deployed_reset_keeps_token_private(monkeypatch, caplog, environment, public_https):
+    email = f"private_reset_{uuid.uuid4().hex[:6]}@example.test"
+    create_test_user(email=email)
+    monkeypatch.setattr(settings, "environment", environment)
+    monkeypatch.setattr(settings, "public_https", public_https)
+    monkeypatch.setattr("app.auth.router.generate_secure_token", lambda _: f"test-only-reset-token-{environment}")
+    response = TestClient(app).post("/api/auth/forgot-password", json={"email": email})
+    assert response.status_code == 200
+    assert "dev_reset_token" not in response.json()
+    assert "test-only-reset-token" not in caplog.text
+
+
 def test_password_reset_flow():
     """Full password reset lifecycle: request token, reset password, verify session revocation."""
     client = TestClient(app)
