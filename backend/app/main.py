@@ -1774,40 +1774,42 @@ async def simulate_whatif(
 async def get_connectivity_unified(
     studyId: Optional[str] = Query(None),
     planId: Optional[str] = Query(None),
+    request: Request = None,
+    db: Session = Depends(get_db),
 ):
     sid = studyId or DEFAULT_STUDY_ID
+    _load_accessible_study(sid, get_optional_user(request, db), db)
     cells = _get_or_generate_cells(sid)
     planned_ids = []
-    if planId and planId in _optimization_runs:
-        run = _optimization_runs[planId]
-        selected = run.get("result", {}).get("selected", [])
-        planned_ids = list(set(s.get("cell_id", "") for s in selected))
+    run = _optimization_runs.get(planId) if planId else None
+    if run and run.get("studyId") == sid:
+        planned_ids = [item["cellId"] for item in run["selected"]]
 
     res = analyze_connectivity(cells, planned_ids)
     return {
         "components": [
             {
-                "id": c.component_id,
-                "color": "#4CC38A" if not c.is_isolated else "#F3B44E",
-                "cellIds": c.cells,
-                "isolated": c.is_isolated,
+                "id": c.id,
+                "color": c.color,
+                "cellIds": c.cell_ids,
+                "isolated": c.isolated,
             }
             for c in res.components
         ],
-        "isolatedPatches": [c.component_id for c in res.components if c.is_isolated],
+        "isolatedPatches": res.isolated_patches,
         "links": [
             {
-                "from": opp.source_patch,
-                "to": opp.target_patch,
-                "kind": "new",
+                "from": link.from_cell,
+                "to": link.to_cell,
+                "kind": "new" if link.kind == "potential" else link.kind,
             }
-            for opp in res.corridor_opportunities
+            for link in res.links
         ],
-        "beforeComponents": res.network_metrics.connected_components,
-        "afterComponents": max(1, res.network_metrics.connected_components - len(res.corridor_opportunities)),
-        "beforeScore": round(res.network_metrics.overall_connectivity, 2),
-        "afterScore": round(min(100.0, res.network_metrics.overall_connectivity + 15.0), 2),
-        "newConnections": len(res.corridor_opportunities),
+        "beforeComponents": res.before_components,
+        "afterComponents": res.after_components,
+        "beforeScore": res.before_score,
+        "afterScore": res.after_score,
+        "newConnections": res.new_connections,
     }
 
 

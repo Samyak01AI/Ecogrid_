@@ -198,6 +198,27 @@ def test_hard_safety_constraint_overrides_high_ml_score():
 # 4. NetworkX Graph Connectivity Tests
 # ---------------------------------------------------------------------------
 
+def test_connectivity_route_uses_selected_cells_from_this_study(client, monkeypatch, test_cells):
+    from app.main import DEFAULT_STUDY_ID, _cell_cache, _optimization_runs
+
+    cells = test_cells[:3]
+    for cell, cover in zip(cells, (0.8, 0.0, 0.8)):
+        cell.existing_green_cover = cover
+    monkeypatch.setitem(_cell_cache, DEFAULT_STUDY_ID, cells)
+    monkeypatch.setitem(_optimization_runs, "bridge", {
+        "studyId": DEFAULT_STUDY_ID, "selected": [{"cellId": cells[1].cell_id}],
+    })
+    result = client.get("/api/connectivity?planId=bridge").json()
+    assert result["beforeComponents"] == 2
+    assert result["afterComponents"] == result["newConnections"] == 1
+    assert result["components"][0]["cellIds"] == [c.cell_id for c in cells]
+    assert result["isolatedPatches"] == [cells[0].cell_id, cells[2].cell_id]
+    assert [link["kind"] for link in result["links"]] == ["new", "new"]
+    assert result["beforeScore"] == 0 < result["afterScore"] <= 1
+    monkeypatch.setitem(_optimization_runs["bridge"], "studyId", "other")
+    assert client.get("/api/connectivity?planId=bridge").json()["afterComponents"] == 2
+
+
 def test_networkx_green_connectivity(test_cells):
     """Verify NetworkX green-space connectivity and corridor identification."""
     res = analyze_connectivity(test_cells)
