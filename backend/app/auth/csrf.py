@@ -62,13 +62,8 @@ def validate_csrf(request: Request) -> None:
     ):
         return
 
-    # If the client authenticates using a Bearer token in Authorization header,
-    # CSRF protection is not needed because browsers do not automatically send Bearer tokens.
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        return
-
-    # Check if a session cookie is present. If no session cookie is present, CSRF is exempt.
+    # Authentication prefers a session cookie even when a bearer header is present.
+    # Bearer-only requests remain exempt.
     session_cookie = request.cookies.get(settings.session_cookie_name)
     if not session_cookie:
         return

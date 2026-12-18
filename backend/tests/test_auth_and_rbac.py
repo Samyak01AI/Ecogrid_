@@ -555,6 +555,24 @@ def test_authenticated_password_change():
 # 8. CSRF Protection Enforcement Tests
 # ---------------------------------------------------------------------------
 
+def test_csrf_follows_session_cookie_precedence():
+    from fastapi import HTTPException, Request
+    from app.auth.csrf import validate_csrf
+    from app.auth.dependencies import extract_session_token
+
+    scope = {"type": "http", "path": "/test", "method": "POST"}
+    headers = [(b"authorization", b"Bearer test-header")]
+    bearer = Request({**scope, "headers": headers})
+    assert extract_session_token(bearer) == "test-header"
+    validate_csrf(bearer)
+    cookie = f"{settings.session_cookie_name}=test-cookie".encode()
+    mixed = Request({**scope, "headers": [*headers, (b"cookie", cookie)]})
+    assert extract_session_token(mixed) == "test-cookie"
+    with pytest.raises(HTTPException) as exc:
+        validate_csrf(mixed)
+    assert exc.value.status_code == 403
+
+
 def test_csrf_protection_enforces_tokens_and_blocks_forgeries():
     """State-changing requests using cookie session without X-CSRF-Token are rejected with 403."""
     client = TestClient(app)
