@@ -53,6 +53,28 @@ describe('confidence import and recompute (authenticated)', () => {
     expect(bad.statusCode).toBe(400);
   });
 
+  it('counts only matching cells with score or confidence data in GeoJSON imports', async () => {
+    const properties = [
+      { id: 'A02', scores: { heat: 0 } },
+      { id: 'ZZ99', scores: { heat: 0.4 } },
+      { id: 'C01', scores: {} },
+      { id: 'C02', scores: {}, dataConfidence: 0 },
+    ];
+    const content = JSON.stringify({
+      type: 'FeatureCollection',
+      features: properties.map(properties => ({ type: 'Feature', properties })),
+    });
+    const response = await app.inject({
+      method: 'POST', url: '/api/import', headers: await bearer('planner'),
+      payload: { studyId: STUDY, format: 'geojson', content },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().imported).toBe(2);
+    const cells = await cellsNow();
+    expect(byId(cells, 'A02').scores.heat).toBe(0);
+    expect(byId(cells, 'C02').dataConfidence).toBe(0);
+  });
+
   it('round-trips the exported CSV back through import', async () => {
     const headers = await bearer('planner');
     const csv = (await app.inject({ method: 'GET', url: `/api/export?format=csv&studyId=${STUDY}` })).body;
