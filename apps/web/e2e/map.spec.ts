@@ -58,6 +58,19 @@ test('study setup only geocodes on submit and derives a 100-cell preview from Ge
   await expect(page.getByRole('button', { name: /Create study/ })).toBeDisabled();
 });
 
+test('a failed study switch preserves the previous grid and study URL', async ({ page }) => {
+  await page.route('**/api/studies/study-nashik/cells', route =>
+    route.fulfill({ status: 503, json: { detail: 'Study unavailable' } }));
+  await page.goto('/overview?study=study-bengaluru-east');
+  const current = page.getByRole('button', { name: /Current study area: Bengaluru East Campus/ });
+  await current.click();
+  await page.getByRole('option', { name: /Nashik City Core/ }).click();
+  await expect(page.getByText('Study unavailable')).toBeVisible();
+  await expect(current).toBeEnabled();
+  await expect(page).toHaveURL(/study=study-bengaluru-east/);
+  await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
+});
+
 test('PNG export downloads the current map as a PNG and retains its map notes', async ({ page }) => {
   await page.goto('/overview');
   await expect(page.locator('.ecogrid-cell')).toHaveCount(100);
